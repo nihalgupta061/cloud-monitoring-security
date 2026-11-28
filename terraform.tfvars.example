@@ -1,0 +1,10 @@
+# Replace with your AWS Region before deployment.
+aws_region = "<AWS_REGION>"
+
+# Optional. Terraform creates no email subscription when this remains empty.
+# If set, confirm the subscription message sent by Amazon SNS.
+alert_email = ""
+
+# Adjust to your retention requirements and organization policy.
+s3_expiration_days = 400
+cloudwatch_retention_days = 365

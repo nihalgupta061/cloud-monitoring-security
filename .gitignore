@@ -1,0 +1,8 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.zip
+security-detector.zip
+crash.log
+terraform.tfvars
