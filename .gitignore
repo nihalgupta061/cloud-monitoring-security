@@ -6,3 +6,5 @@
 security-detector.zip
 crash.log
 terraform.tfvars
+__pycache__/
+.pytest_cache/
