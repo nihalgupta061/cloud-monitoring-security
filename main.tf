@@ -14,14 +14,19 @@ locals {
     "CreateAccessKey",
     "CreateLoginProfile",
     "CreatePolicyVersion",
+    "DeactivateMFADevice",
+    "DeleteGroupPolicy",
     "DeleteRolePolicy",
     "DeleteUserPolicy",
+    "DetachGroupPolicy",
     "DetachRolePolicy",
+    "DetachUserPolicy",
     "PutGroupPolicy",
     "PutRolePolicy",
     "PutUserPolicy",
     "SetDefaultPolicyVersion",
     "UpdateAssumeRolePolicy",
+    "UpdateLoginProfile",
   ]
   security_group_api_calls = [
     "AuthorizeSecurityGroupEgress",
@@ -32,6 +37,9 @@ locals {
     "RevokeSecurityGroupEgress",
     "RevokeSecurityGroupIngress",
   ]
+  trail_api_calls     = ["DeleteTrail", "StopLogging"]
+  watched_api_calls   = concat(local.sensitive_api_calls, local.security_group_api_calls, local.trail_api_calls)
+  watched_api_sources = ["iam.amazonaws.com", "ec2.amazonaws.com", "cloudtrail.amazonaws.com"]
 }
 
 resource "aws_s3_bucket" "cloudtrail" {
@@ -492,14 +500,14 @@ resource "aws_lambda_function_event_invoke_config" "security_detector" {
 
 resource "aws_cloudwatch_event_rule" "sensitive_api_changes" {
   name        = "${var.project_name}-sensitive-api-changes"
-  description = "Selects known high-impact IAM and EC2 security-group management API calls from CloudTrail."
+  description = "Selects watched IAM, EC2 security-group and CloudTrail management API calls from CloudTrail."
 
   event_pattern = jsonencode({
-    source        = ["aws.iam", "aws.ec2"]
+    source        = ["aws.iam", "aws.ec2", "aws.cloudtrail"]
     "detail-type" = ["AWS API Call via CloudTrail"]
     detail = {
-      eventSource = ["iam.amazonaws.com", "ec2.amazonaws.com"]
-      eventName   = concat(local.sensitive_api_calls, local.security_group_api_calls)
+      eventSource = local.watched_api_sources
+      eventName   = local.watched_api_calls
     }
   })
 }

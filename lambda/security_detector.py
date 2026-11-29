@@ -1,4 +1,4 @@
-"""Turn selected CloudTrail changes into concise SNS security findings."""
+"""Turn selected CloudTrail changes into severity-ranked SNS security findings."""
 
 from __future__ import annotations
 
@@ -21,14 +21,19 @@ _RISK_BY_OPERATION = {
     ("iam.amazonaws.com", "CreateAccessKey"): "IAM access key created",
     ("iam.amazonaws.com", "CreateLoginProfile"): "IAM console login profile created",
     ("iam.amazonaws.com", "CreatePolicyVersion"): "IAM policy version created",
+    ("iam.amazonaws.com", "DeactivateMFADevice"): "IAM MFA device deactivated",
+    ("iam.amazonaws.com", "DeleteGroupPolicy"): "IAM inline policy deleted",
     ("iam.amazonaws.com", "DeleteRolePolicy"): "IAM inline policy deleted",
     ("iam.amazonaws.com", "DeleteUserPolicy"): "IAM inline policy deleted",
+    ("iam.amazonaws.com", "DetachGroupPolicy"): "IAM managed policy detached",
     ("iam.amazonaws.com", "DetachRolePolicy"): "IAM managed policy detached",
+    ("iam.amazonaws.com", "DetachUserPolicy"): "IAM managed policy detached",
     ("iam.amazonaws.com", "PutGroupPolicy"): "IAM inline policy changed",
     ("iam.amazonaws.com", "PutRolePolicy"): "IAM inline policy changed",
     ("iam.amazonaws.com", "PutUserPolicy"): "IAM inline policy changed",
     ("iam.amazonaws.com", "SetDefaultPolicyVersion"): "IAM policy version activated",
     ("iam.amazonaws.com", "UpdateAssumeRolePolicy"): "IAM role trust policy changed",
+    ("iam.amazonaws.com", "UpdateLoginProfile"): "IAM console login profile changed",
     ("ec2.amazonaws.com", "AuthorizeSecurityGroupEgress"): "Security group egress rule added",
     ("ec2.amazonaws.com", "AuthorizeSecurityGroupIngress"): "Security group ingress rule added",
     ("ec2.amazonaws.com", "CreateSecurityGroup"): "Security group created",
@@ -36,16 +41,25 @@ _RISK_BY_OPERATION = {
     ("ec2.amazonaws.com", "ModifySecurityGroupRules"): "Security group rules changed",
     ("ec2.amazonaws.com", "RevokeSecurityGroupEgress"): "Security group egress rule removed",
     ("ec2.amazonaws.com", "RevokeSecurityGroupIngress"): "Security group ingress rule removed",
+    ("cloudtrail.amazonaws.com", "DeleteTrail"): "CloudTrail trail deleted",
+    ("cloudtrail.amazonaws.com", "StopLogging"): "CloudTrail logging stopped",
 }
 
-_IAM_REFERENCE_FIELDS = (
-    "groupName",
-    "policyArn",
-    "policyName",
-    "roleName",
-    "userName",
-)
-_EC2_REFERENCE_FIELDS = ("groupId", "groupName", "groupIdSet")
+_REFERENCE_FIELDS = {
+    "iam.amazonaws.com": ("groupName", "policyArn", "policyName", "roleName", "userName"),
+    "ec2.amazonaws.com": ("groupId", "groupName"),
+    "cloudtrail.amazonaws.com": ("name",),
+}
+
+# Severity rules. Anything not matched here is MEDIUM.
+_ALWAYS_HIGH = {"DeactivateMFADevice", "DeleteTrail", "StopLogging"}
+_ADMIN_POLICY_SUFFIXES = (":iam::aws:policy/AdministratorAccess", ":iam::aws:policy/IAMFullAccess")
+_POLICY_DOCUMENT_WRITES = {"CreatePolicyVersion", "PutGroupPolicy", "PutRolePolicy", "PutUserPolicy"}
+# ModifySecurityGroupRules does not say whether a rule is inbound, so it is ranked as inbound.
+_INBOUND_CHANGES = {"AuthorizeSecurityGroupIngress", "ModifySecurityGroupRules"}
+_WORLD_CIDRS = {"0.0.0.0/0", "::/0"}
+_SENSITIVE_PORTS = (22, 1433, 1521, 3306, 3389, 5432, 6379, 27017)
+_WEB_PORTS = {80, 443}
 
 
 def _principal(detail: dict[str, Any]) -> str:
@@ -69,42 +83,115 @@ def _resource_ids(detail: dict[str, Any]) -> list[str]:
     return sorted(set(ids))[:10]
 
 
-def _references(detail: dict[str, Any]) -> dict[str, str]:
-    request = detail.get("requestParameters") or {}
-    fields = _IAM_REFERENCE_FIELDS if detail.get("eventSource") == "iam.amazonaws.com" else _EC2_REFERENCE_FIELDS
-    result = {}
-    for key in fields:
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _permission(protocol: Any, from_port: Any, to_port: Any, cidrs: list[Any]) -> dict[str, Any]:
+    """Build the one rule shape used for both ranking and reporting."""
+    rule: dict[str, Any] = {}
+    if isinstance(protocol, (str, int)):
+        rule["ipProtocol"] = str(protocol)[:16]
+    for key, port in (("fromPort", from_port), ("toPort", to_port)):
+        if isinstance(port, int):
+            rule[key] = port
+    addresses = [str(cidr)[:64] for cidr in cidrs if cidr]
+    if addresses:
+        rule["cidrs"] = addresses
+    return rule
+
+
+def _permissions(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read network rules from either CloudTrail request shape.
+
+    Only protocol, ports and address ranges are copied. Descriptions and other
+    request data stay out of the finding.
+    """
+    rules = []
+    modify = _as_dict(request.get("ModifySecurityGroupRulesRequest"))
+    for entry in _as_list(modify.get("SecurityGroupRule")):
+        spec = _as_dict(_as_dict(entry).get("SecurityGroupRule"))
+        cidrs = [spec.get("CidrIpv4"), spec.get("CidrIpv6")]
+        rules.append(_permission(spec.get("IpProtocol"), spec.get("FromPort"), spec.get("ToPort"), cidrs))
+
+    permission_set = _as_dict(request.get("ipPermissions") or request.get("ipPermission"))
+    for item in _as_list(permission_set.get("items")):
+        item = _as_dict(item)
+        cidrs = [
+            _as_dict(address).get(address_key)
+            for collection, address_key in (("ipRanges", "cidrIp"), ("ipv6Ranges", "cidrIpv6"))
+            for address in _as_list(_as_dict(item.get(collection)).get("items"))
+        ]
+        rules.append(_permission(item.get("ipProtocol"), item.get("fromPort"), item.get("toPort"), cidrs))
+    return [rule for rule in rules if rule]
+
+
+def _exposure(rules: list[dict[str, Any]]) -> str:
+    """Rank inbound rules by what they open to the whole internet."""
+    severity = "LOW"
+    for rule in rules:
+        if not _WORLD_CIDRS.intersection(rule.get("cidrs", [])):
+            continue
+        protocol = rule.get("ipProtocol")
+        if protocol == "-1":
+            return "HIGH"
+        if protocol in {"tcp", "udp", "6", "17"}:
+            low, high = rule.get("fromPort"), rule.get("toPort")
+            if low is None or high is None or any(low <= port <= high for port in _SENSITIVE_PORTS):
+                return "HIGH"
+            if low == high and low in _WEB_PORTS:
+                continue
+        severity = "MEDIUM"
+    return severity
+
+
+def _grants_full_admin(document: Any) -> bool:
+    """True when a policy document allows every action on every resource."""
+    try:
+        statements = _as_list(json.loads(document).get("Statement"))
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return any(
+        statement.get("Effect") == "Allow"
+        and {"*", "*:*"}.intersection(str(action) for action in _as_list(statement.get("Action")))
+        and "*" in _as_list(statement.get("Resource"))
+        for statement in map(_as_dict, statements)
+    )
+
+
+def _severity(operation: str, request: dict[str, Any], rules: list[dict[str, Any]]) -> str:
+    if operation in _ALWAYS_HIGH:
+        return "HIGH"
+    if operation.startswith("Attach") and str(request.get("policyArn", "")).endswith(_ADMIN_POLICY_SUFFIXES):
+        return "HIGH"
+    if operation in _POLICY_DOCUMENT_WRITES and _grants_full_admin(request.get("policyDocument")):
+        return "HIGH"
+    if operation in _INBOUND_CHANGES and rules:
+        return _exposure(rules)
+    return "MEDIUM"
+
+
+def _references(source: str, request: dict[str, Any], rules: list[dict[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key in _REFERENCE_FIELDS[source]:
         value = request.get(key)
         if isinstance(value, (str, int, float)):
             result[key] = str(value)[:256]
 
-    # A permission set can contain arbitrary policy data; only expose network
-    # ranges and protocol/port numbers needed to quickly assess SG changes.
-    permission_set = request.get("ipPermissions") or request.get("ipPermission") or {}
-    items = permission_set.get("items") if isinstance(permission_set, dict) else None
-    if isinstance(items, list):
-        ranges = []
-        for permission in items[:20]:
-            if not isinstance(permission, dict):
-                continue
-            bounds = {
-                key: permission[key]
-                for key in ("ipProtocol", "fromPort", "toPort")
-                if key in permission and isinstance(permission[key], (str, int, float))
-            }
-            for collection, address_key in (("ipRanges", "cidrIp"), ("ipv6Ranges", "cidrIpv6")):
-                address_group = permission.get(collection) or {}
-                address_items = address_group.get("items") if isinstance(address_group, dict) else None
-                if isinstance(address_items, list):
-                    bounds["cidrs"] = [
-                        str(address[address_key])[:64]
-                        for address in address_items[:10]
-                        if isinstance(address, dict) and address.get(address_key)
-                    ]
-            if bounds:
-                ranges.append(bounds)
-        if ranges:
-            result["ipPermissions"] = ranges
+    modified_group = _as_dict(request.get("ModifySecurityGroupRulesRequest")).get("GroupId")
+    if modified_group:
+        result["groupId"] = str(modified_group)[:256]
+
+    if rules:
+        result["ipPermissions"] = [
+            {key: value[:20] if key == "cidrs" else value for key, value in rule.items()} for rule in rules[:20]
+        ]
     return result
 
 
@@ -116,8 +203,14 @@ def _finding(event: dict[str, Any]) -> dict[str, Any] | None:
     if category is None:
         return None
 
+    request = _as_dict(detail.get("requestParameters"))
+    rules = _permissions(request)
+    error_code = detail.get("errorCode")
     finding = {
-        "category": category,
+        "severity": _severity(operation, request, rules),
+        # A call with an error code was attempted and did not take effect.
+        "category": f"Attempt failed: {category}" if error_code else category,
+        "errorCode": str(error_code)[:128] if error_code else None,
         "eventName": operation,
         "eventSource": source,
         "eventTime": detail.get("eventTime") or event.get("time"),
@@ -126,7 +219,7 @@ def _finding(event: dict[str, Any]) -> dict[str, Any] | None:
         "principal": _principal(detail),
         "sourceIp": detail.get("sourceIPAddress"),
         "resources": _resource_ids(detail),
-        "references": _references(detail),
+        "references": _references(source, request, rules),
     }
     return {key: value for key, value in finding.items() if value not in (None, "", [], {})}
 
@@ -137,7 +230,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     if finding is None:
         return {"published": False, "reason": "operation is outside the detector allowlist"}
 
-    subject = f"Security change: {finding['eventName']}"[:100]
+    kind = "Failed attempt" if "errorCode" in finding else "Security change"
+    subject = f"[{finding['severity']}] {kind}: {finding['eventName']}"[:100]
     _SNS.publish(
         TopicArn=_TOPIC_ARN,
         Subject=subject,
