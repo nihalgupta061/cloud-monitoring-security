@@ -1,5 +1,4 @@
-# Replace with your AWS Region before deployment.
-aws_region = "<AWS_REGION>"
+# The stack is fixed to us-east-1 (see README), so there is no region setting.
 
 # Optional. Terraform creates no email subscription when this remains empty.
 # If set, confirm the subscription message sent by Amazon SNS.
