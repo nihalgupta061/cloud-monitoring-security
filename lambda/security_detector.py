@@ -235,6 +235,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     _SNS.publish(
         TopicArn=_TOPIC_ARN,
         Subject=subject,
-        Message=json.dumps(finding, sort_keys=True, separators=(",", ":")),
+        # Indented so that the email is readable and still valid JSON.
+        Message=json.dumps(finding, sort_keys=True, indent=2),
     )
     return {"published": True, "eventName": finding["eventName"], "principal": finding["principal"]}

@@ -34,5 +34,14 @@ def test_read_only_sample_raises_no_alert():
     assert "No alert" in replay("07-read-only-call-ignored.json")
 
 
+def test_alert_body_is_readable_and_omits_the_new_access_key():
+    output = replay("04-access-key-created.json")
+
+    body = output[output.index("{") : output.rindex("}") + 1]
+    assert json.loads(body)["references"] == {"userName": "build-bot"}
+    assert '\n  "principal": ' in body, "one field per line, so the email can be read"
+    assert "AKIA" not in output
+
+
 def test_every_sample_is_covered_here():
     assert len(list((ROOT / "events").glob("*.json"))) == 7
