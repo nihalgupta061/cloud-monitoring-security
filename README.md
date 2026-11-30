@@ -4,6 +4,59 @@ Terraform provisions a multi-region AWS CloudTrail trail, a private and encrypte
 
 This is a deployable portfolio example, not evidence of an AWS deployment. No AWS account, credentials, alert address, or live monitoring results were supplied. The project intentionally leaves those values for the operator.
 
+## See it work
+
+No AWS account is needed. With Python 3.12:
+
+```bash
+pip install -r requirements-dev.txt
+python scripts/replay.py
+```
+
+The real Lambda handler runs on the sample events in `events/` and prints what it would send:
+
+| Sample event | Alert |
+| --- | --- |
+| SSH opened to the internet | HIGH |
+| `AdministratorAccess` attached to a user | HIGH |
+| CloudTrail logging stopped | HIGH |
+| New access key | MEDIUM |
+| HTTPS opened to the internet | LOW |
+| Denied attempt to delete the trail | HIGH, marked as a failed attempt |
+| Read-only call | none |
+
+Output for the first sample:
+
+```text
+Subject: [HIGH] Security change: AuthorizeSecurityGroupIngress
+{
+  "account": "111122223333",
+  "awsRegion": "us-east-1",
+  "category": "Security group ingress rule added",
+  "eventName": "AuthorizeSecurityGroupIngress",
+  "eventSource": "ec2.amazonaws.com",
+  "eventTime": "2026-01-15T09:01:00Z",
+  "principal": "arn:aws:iam::111122223333:user/dev-intern",
+  "references": {
+    "groupId": "sg-0example1234567890",
+    "ipPermissions": [
+      {
+        "cidrs": [
+          "0.0.0.0/0"
+        ],
+        "fromPort": 22,
+        "ipProtocol": "tcp",
+        "toPort": 22
+      }
+    ]
+  },
+  "severity": "HIGH",
+  "sourceIp": "203.0.113.25"
+}
+```
+
+*These are hand-written sample events with example account IDs and addresses, not events captured from AWS. To try your own, pass a file: `python scripts/replay.py my-event.json`.*
+
 ## Data shape and detector boundary
 
 The detector treats each EventBridge CloudTrail event as `detail` plus its EventBridge envelope. It normalizes recognized events into a finding with a severity, category, operation, event time, region, account, principal, source IP, resource IDs, and a short allowlist of request references. It does not copy raw request parameters, IAM policy documents, access key secrets, or the complete CloudTrail record into SNS.
@@ -66,6 +119,20 @@ The Terraform deployment principal is separate from the runtime roles. This proj
 6. Open the CloudWatch dashboard from the `dashboard_name` output and check the `security_detector` Lambda log group and `event_dlq_url` output during operations.
 
 Terraform creates `security-detector.zip` locally while planning/applying. It is ignored by Git. The function uses the AWS-provided Python runtime and its bundled `boto3` SDK.
+
+## Trigger a real alert after deploying
+
+This creates a security group that is attached to nothing, opens SSH on it, and deletes it. Use the ID of a VPC in your account.
+
+```bash
+group_id=$(aws ec2 create-security-group --region us-east-1 --vpc-id vpc-REPLACE \
+  --group-name alert-drill --description "temporary alert drill" --query GroupId --output text)
+aws ec2 authorize-security-group-ingress --region us-east-1 --group-id "$group_id" \
+  --protocol tcp --port 22 --cidr 0.0.0.0/0
+aws ec2 delete-security-group --region us-east-1 --group-id "$group_id"
+```
+
+Expected, not yet observed in this project: three emails (create MEDIUM, SSH rule HIGH, delete MEDIUM), usually within a few minutes. Keep them as deployment evidence.
 
 ## Outputs and placeholders
 
