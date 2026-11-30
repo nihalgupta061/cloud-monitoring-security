@@ -1,0 +1,26 @@
+{
+  "version": "0",
+  "id": "sample-3",
+  "detail-type": "AWS API Call via CloudTrail",
+  "source": "aws.cloudtrail",
+  "account": "111122223333",
+  "time": "2026-01-15T09:03:00Z",
+  "region": "us-east-1",
+  "resources": [],
+  "detail": {
+    "eventVersion": "1.11",
+    "userIdentity": {
+      "type": "IAMUser",
+      "arn": "arn:aws:iam::111122223333:user/dev-intern"
+    },
+    "eventTime": "2026-01-15T09:03:00Z",
+    "eventSource": "cloudtrail.amazonaws.com",
+    "eventName": "StopLogging",
+    "awsRegion": "us-east-1",
+    "sourceIPAddress": "203.0.113.25",
+    "recipientAccountId": "111122223333",
+    "requestParameters": {
+      "name": "example-trail"
+    }
+  }
+}
