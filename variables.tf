@@ -1,9 +1,3 @@
-variable "aws_region" {
-  description = "AWS region used for the multi-region trail's home region and alerting resources. Set this before deployment."
-  type        = string
-  nullable    = false
-}
-
 variable "project_name" {
   description = "Short prefix used for resource names and the CloudWatch metric namespace."
   type        = string

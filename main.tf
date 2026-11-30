@@ -1,10 +1,13 @@
 data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
-data "aws_region" "current" {}
 
 locals {
-  bucket_prefix    = "${var.project_name}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.name}-"
-  cloudtrail_arn   = "arn:${data.aws_partition.current.partition}:cloudtrail:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:trail/${var.project_name}-trail"
+  # IAM is a global service: its CloudTrail events reach EventBridge only in us-east-1.
+  aws_region = "us-east-1"
+
+  # S3 limits bucket_prefix to 37 characters. Terraform appends a unique suffix.
+  bucket_prefix    = "${var.project_name}-"
+  cloudtrail_arn   = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.aws_region}:${data.aws_caller_identity.current.account_id}:trail/${var.project_name}-trail"
   metric_namespace = "${var.project_name}/Security"
   sensitive_api_calls = [
     "AddUserToGroup",
@@ -14,14 +17,19 @@ locals {
     "CreateAccessKey",
     "CreateLoginProfile",
     "CreatePolicyVersion",
+    "DeactivateMFADevice",
+    "DeleteGroupPolicy",
     "DeleteRolePolicy",
     "DeleteUserPolicy",
+    "DetachGroupPolicy",
     "DetachRolePolicy",
+    "DetachUserPolicy",
     "PutGroupPolicy",
     "PutRolePolicy",
     "PutUserPolicy",
     "SetDefaultPolicyVersion",
     "UpdateAssumeRolePolicy",
+    "UpdateLoginProfile",
   ]
   security_group_api_calls = [
     "AuthorizeSecurityGroupEgress",
@@ -32,6 +40,9 @@ locals {
     "RevokeSecurityGroupEgress",
     "RevokeSecurityGroupIngress",
   ]
+  trail_api_calls     = ["DeleteTrail", "StopLogging"]
+  watched_api_calls   = concat(local.sensitive_api_calls, local.security_group_api_calls, local.trail_api_calls)
+  watched_api_sources = ["iam.amazonaws.com", "ec2.amazonaws.com", "cloudtrail.amazonaws.com"]
 }
 
 resource "aws_s3_bucket" "cloudtrail" {
@@ -239,7 +250,17 @@ data "aws_iam_policy_document" "alerts_topic" {
       identifiers = ["arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root"]
     }
 
-    actions   = ["sns:*"]
+    # SNS topic policies accept topic actions only, so "sns:*" is rejected.
+    actions = [
+      "sns:AddPermission",
+      "sns:DeleteTopic",
+      "sns:GetTopicAttributes",
+      "sns:ListSubscriptionsByTopic",
+      "sns:Publish",
+      "sns:RemovePermission",
+      "sns:SetTopicAttributes",
+      "sns:Subscribe",
+    ]
     resources = [aws_sns_topic.alerts.arn]
   }
 
@@ -264,7 +285,7 @@ data "aws_iam_policy_document" "alerts_topic" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = ["arn:${data.aws_partition.current.partition}:cloudwatch:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:alarm:${var.project_name}-*"]
+      values   = ["arn:${data.aws_partition.current.partition}:cloudwatch:${local.aws_region}:${data.aws_caller_identity.current.account_id}:alarm:${var.project_name}-*"]
     }
   }
 }
@@ -284,7 +305,7 @@ resource "aws_sns_topic_subscription" "email" {
 resource "aws_cloudwatch_log_metric_filter" "unauthorized_api_calls" {
   name           = "${var.project_name}-unauthorized-api-calls"
   log_group_name = aws_cloudwatch_log_group.trail.name
-  pattern        = "{ $.errorCode = \"AccessDenied*\" || $.errorCode = \"UnauthorizedOperation\" }"
+  pattern        = "{ $.errorCode = \"AccessDenied*\" || $.errorCode = \"*UnauthorizedOperation\" }"
 
   metric_transformation {
     name      = "UnauthorizedApiCalls"
@@ -319,13 +340,13 @@ resource "aws_cloudwatch_log_metric_filter" "console_login_failures" {
 
 resource "aws_cloudwatch_metric_alarm" "unauthorized_api_calls" {
   alarm_name          = "${var.project_name}-unauthorized-api-calls"
-  alarm_description   = "One or more API calls were denied. Review the CloudTrail event and caller context."
+  alarm_description   = "Five or more API calls were denied in five minutes. Review the CloudTrail events and caller context."
   namespace           = local.metric_namespace
   metric_name         = aws_cloudwatch_log_metric_filter.unauthorized_api_calls.metric_transformation[0].name
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1
-  threshold           = 1
+  threshold           = 5
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
@@ -492,14 +513,14 @@ resource "aws_lambda_function_event_invoke_config" "security_detector" {
 
 resource "aws_cloudwatch_event_rule" "sensitive_api_changes" {
   name        = "${var.project_name}-sensitive-api-changes"
-  description = "Selects known high-impact IAM and EC2 security-group management API calls from CloudTrail."
+  description = "Selects watched IAM, EC2 security-group and CloudTrail management API calls from CloudTrail."
 
   event_pattern = jsonencode({
-    source        = ["aws.iam", "aws.ec2"]
+    source        = ["aws.iam", "aws.ec2", "aws.cloudtrail"]
     "detail-type" = ["AWS API Call via CloudTrail"]
     detail = {
-      eventSource = ["iam.amazonaws.com", "ec2.amazonaws.com"]
-      eventName   = concat(local.sensitive_api_calls, local.security_group_api_calls)
+      eventSource = local.watched_api_sources
+      eventName   = local.watched_api_calls
     }
   })
 }
@@ -590,7 +611,7 @@ resource "aws_cloudwatch_dashboard" "security" {
         properties = {
           view    = "timeSeries"
           stacked = false
-          region  = var.aws_region
+          region  = local.aws_region
           title   = "Security indicators (5 minute sums)"
           period  = 300
           metrics = [
@@ -607,9 +628,9 @@ resource "aws_cloudwatch_dashboard" "security" {
         width  = 12
         height = 6
         properties = {
-          region = var.aws_region
-          title  = "Recent high-impact IAM / security-group changes"
-          query  = "SOURCE '${aws_cloudwatch_log_group.trail.name}' | fields @timestamp, eventSource, eventName, userIdentity.arn, sourceIPAddress, awsRegion | filter eventSource in ['iam.amazonaws.com', 'ec2.amazonaws.com'] | sort @timestamp desc | limit 25"
+          region = local.aws_region
+          title  = "Recent watched IAM, security-group and CloudTrail changes"
+          query  = "SOURCE '${aws_cloudwatch_log_group.trail.name}' | fields @timestamp, eventSource, eventName, errorCode, userIdentity.arn, sourceIPAddress, awsRegion | filter eventSource in [${join(", ", formatlist("'%s'", local.watched_api_sources))}] and eventName in [${join(", ", formatlist("'%s'", local.watched_api_calls))}] | sort @timestamp desc | limit 25"
           view   = "table"
         }
       },
