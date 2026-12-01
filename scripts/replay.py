@@ -26,8 +26,18 @@ class PrintingSNS:
 
 
 def load_detector():
-    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
-    os.environ["ALERT_TOPIC_ARN"] = "arn:aws:sns:us-east-1:111122223333:replay"
+    # Ignore this computer's AWS settings. Nothing here talks to AWS, and a stale
+    # profile or custom endpoint must not stop the replay.
+    for name in [name for name in os.environ if name.startswith("AWS_")]:
+        del os.environ[name]
+    os.environ.update(
+        AWS_ACCESS_KEY_ID="replay",
+        AWS_SECRET_ACCESS_KEY="replay",
+        AWS_DEFAULT_REGION="us-east-1",
+        AWS_CONFIG_FILE=os.devnull,
+        AWS_SHARED_CREDENTIALS_FILE=os.devnull,
+        ALERT_TOPIC_ARN="arn:aws:sns:us-east-1:111122223333:replay",
+    )
     spec = importlib.util.spec_from_file_location("security_detector", ROOT / "lambda" / "security_detector.py")
     detector = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(detector)
