@@ -268,6 +268,17 @@ def test_the_documented_thresholds_are_the_real_ones():
     assert alarms()["root_account_usage"]["threshold"] == 1
 
 
+def test_an_alarm_description_that_states_a_count_states_the_real_one():
+    words = {"one": 1, "five": 5}
+    for name, alarm in alarms().items():
+        stated = re.match(r"(\w+) or more\b", alarm["alarm_description"])
+        if not stated or stated.group(1).lower() not in words:
+            continue
+        # GreaterThanThreshold with threshold 0 fires on the first message, which is "one or more".
+        needed = alarm["threshold"] + (1 if alarm["comparison_operator"] == "GreaterThanThreshold" else 0)
+        assert words[stated.group(1).lower()] == needed, f"{name}: {alarm['alarm_description']!r} but it fires at {needed}"
+
+
 def test_the_topic_accepts_alarm_publishes_only_from_this_accounts_alarms():
     policy = by_sid("alerts_topic")
     owner, alarm = policy["AllowAccountOwnerManagement"], policy["AllowCloudWatchAlarmActions"]
