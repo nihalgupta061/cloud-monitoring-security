@@ -370,7 +370,7 @@ resource "aws_cloudwatch_metric_alarm" "root_account_usage" {
 
 resource "aws_cloudwatch_metric_alarm" "console_login_failures" {
   alarm_name          = "${var.project_name}-console-login-failures"
-  alarm_description   = "One or more console sign-in attempts failed. Review the CloudTrail event and caller context."
+  alarm_description   = "Five or more console sign-in attempts failed in five minutes. Review the CloudTrail events and caller context."
   namespace           = local.metric_namespace
   metric_name         = aws_cloudwatch_log_metric_filter.console_login_failures.metric_transformation[0].name
   statistic           = "Sum"
