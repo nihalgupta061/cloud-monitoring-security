@@ -161,7 +161,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The tests call the Lambda handler with sample CloudTrail events and a stand-in SNS client, and check that the Terraform files match the detector. The `ModifySecurityGroupRules` samples follow a request shape taken from a published third-party example, not from an event captured in this project. The GitHub Actions workflow runs these tests plus `terraform fmt -check` and `terraform validate`.
+The tests call the Lambda handler with sample CloudTrail events and a stand-in SNS client, and check that the Terraform files match the detector. `tests/test_security_config.py` also reads `main.tf` and fails if the trail stops covering every region or validating its log files, the bucket stops being private, versioned and TLS-only, a role gains a permission this README does not describe, or an alarm stops notifying SNS. It checks what the configuration says, not what AWS does with it. The `ModifySecurityGroupRules` samples follow a request shape taken from a published third-party example, not from an event captured in this project. The GitHub Actions workflow runs these tests plus `terraform fmt -check` and `terraform validate`.
 
 ## Verification status
 
