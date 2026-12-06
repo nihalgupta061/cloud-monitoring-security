@@ -92,8 +92,15 @@ def test_the_log_bucket_is_private_encrypted_versioned_and_kept_on_destroy():
     encryption = only("aws_s3_bucket_server_side_encryption_configuration")["rule"][0]
     assert encryption["apply_server_side_encryption_by_default"][0]["sse_algorithm"] == "AES256"
     assert only("aws_s3_bucket_versioning")["versioning_configuration"][0]["status"] == "Enabled"
-    for kind in ("aws_s3_bucket_public_access_block", "aws_s3_bucket_ownership_controls", "aws_s3_bucket_versioning"):
-        assert only(kind)["bucket"] == "${aws_s3_bucket.cloudtrail.id}", kind
+    for kind in (
+        "aws_s3_bucket_public_access_block",
+        "aws_s3_bucket_ownership_controls",
+        "aws_s3_bucket_versioning",
+        "aws_s3_bucket_server_side_encryption_configuration",
+        "aws_s3_bucket_lifecycle_configuration",
+        "aws_s3_bucket_policy",
+    ):
+        assert only(kind)["bucket"] == "${aws_s3_bucket.cloudtrail.id}", f"{kind} must protect the log bucket"
 
 
 def test_the_bucket_policy_refuses_plain_http_for_everyone():
@@ -166,6 +173,23 @@ def test_the_detector_can_only_write_its_logs_publish_findings_and_queue_failure
     assert one("aws_iam_role_policy", "security_detector")["role"] == "${aws_iam_role.security_detector.id}"
     (trust,) = statements("lambda_assume_role")
     assert principals(trust) == {("Service", ("lambda.amazonaws.com",))} and trust["actions"] == ["sts:AssumeRole"]
+
+
+def test_the_two_roles_have_only_the_policies_checked_here():
+    roles, policies = RESOURCES["aws_iam_role"], RESOURCES["aws_iam_role_policy"]
+
+    assert {kind for kind in RESOURCES if kind.startswith("aws_iam")} == {"aws_iam_role", "aws_iam_role_policy"}
+    assert {name: set(body) for name, body in roles.items()} == dict.fromkeys(("cloudtrail_to_logs", "security_detector"), {"name", "assume_role_policy"})
+    assert {name: body["assume_role_policy"] for name, body in roles.items()} == {
+        "cloudtrail_to_logs": "${data.aws_iam_policy_document.cloudtrail_assume_role.json}",
+        "security_detector": "${data.aws_iam_policy_document.lambda_assume_role.json}",
+    }
+    assert {name: (body["role"], body["policy"]) for name, body in policies.items()} == {
+        "cloudtrail_logs": ("${aws_iam_role.cloudtrail_to_logs.id}", "${data.aws_iam_policy_document.cloudtrail_logs.json}"),
+        "security_detector": ("${aws_iam_role.security_detector.id}", "${data.aws_iam_policy_document.security_detector.json}"),
+    }
+    # A document that merges another one (source_ or override_policy_documents) could add permissions unseen.
+    assert all(set(body) == {"statement"} for body in DATA["aws_iam_policy_document"].values())
 
 
 def test_no_role_policy_uses_a_wildcard_action_or_resource():
@@ -259,13 +283,17 @@ def test_every_alarm_notifies_the_sns_topic():
     }
     for name, alarm in alarms().items():
         assert alarm["alarm_actions"] == ["${aws_sns_topic.alerts.arn}"], name
+        assert alarm.get("actions_enabled", True) is True, name
         assert alarm["treat_missing_data"] == "notBreaching", name
 
 
 def test_the_documented_thresholds_are_the_real_ones():
-    assert (alarms()["unauthorized_api_calls"]["threshold"], alarms()["unauthorized_api_calls"]["period"]) == (5, 300)
-    assert (alarms()["console_login_failures"]["threshold"], alarms()["console_login_failures"]["period"]) == (5, 300)
-    assert alarms()["root_account_usage"]["threshold"] == 1
+    for name, threshold in (("unauthorized_api_calls", 5), ("console_login_failures", 5), ("root_account_usage", 1)):
+        alarm = alarms()[name]
+        assert (alarm["threshold"], alarm["period"]) == (threshold, 300), name
+        assert alarm["statistic"] == "Sum", name
+        assert alarm["evaluation_periods"] == 1, name
+        assert alarm["comparison_operator"] == "GreaterThanOrEqualToThreshold", name
 
 
 def test_an_alarm_description_that_states_a_count_states_the_real_one():
