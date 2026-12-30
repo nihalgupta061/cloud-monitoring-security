@@ -138,8 +138,8 @@ def test_logs_move_to_glacier_after_90_days_and_old_versions_expire_after_30():
     assert rule["transition"] == [{"days": 90, "storage_class": "GLACIER"}]
     assert rule["expiration"] == [{"days": "${var.s3_expiration_days}"}]
     assert rule["noncurrent_version_expiration"] == [{"noncurrent_days": 30}]
-    assert VARIABLES["s3_expiration_days"]["default"] >= 90
-    assert "var.s3_expiration_days >= 90" in VARIABLES["s3_expiration_days"]["validation"][0]["condition"]
+    assert VARIABLES["s3_expiration_days"]["default"] > 90
+    assert "var.s3_expiration_days > 90" in VARIABLES["s3_expiration_days"]["validation"][0]["condition"]
 
 
 def test_cloudwatch_logs_are_kept_for_one_year_unless_changed():
@@ -338,3 +338,9 @@ def test_the_dashboard_shows_every_metric_and_every_alarm():
     for metric in metrics:
         assert f'"{metric}"' in body
     assert "SOURCE '${aws_cloudwatch_log_group.trail.name}'" in body
+
+
+def test_root_alarm_ignores_what_aws_services_do_for_the_account():
+    pattern = RESOURCES["aws_cloudwatch_log_metric_filter"]["root_account_usage"]["pattern"]
+
+    assert "$.userIdentity.invokedBy NOT EXISTS" in pattern
