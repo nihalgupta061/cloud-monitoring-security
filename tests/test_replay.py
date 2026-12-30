@@ -25,6 +25,8 @@ def replay(name):
         ("04-access-key-created.json", "[MEDIUM] Security change: CreateAccessKey"),
         ("05-https-opened-to-internet.json", "[LOW] Security change: AuthorizeSecurityGroupIngress"),
         ("06-trail-delete-denied.json", "[HIGH] Failed attempt: DeleteTrail"),
+        ("08-role-trust-made-public.json", "[HIGH] Security change: UpdateAssumeRolePolicy"),
+        ("09-cloudtrail-events-disabled.json", "[HIGH] Security change: PutEventSelectors"),
     ],
 )
 def test_sample_raises_the_expected_alert(name, subject):
@@ -45,7 +47,7 @@ def test_alert_body_is_readable_and_omits_the_new_access_key():
 
 
 def test_every_sample_is_covered_here():
-    assert len(list((ROOT / "events").glob("*.json"))) == 7
+    assert len(list((ROOT / "events").glob("*.json"))) == 9
 
 
 def test_replay_ignores_the_aws_settings_of_this_computer(monkeypatch):

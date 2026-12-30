@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from typing import Any
@@ -20,7 +21,10 @@ _RISK_BY_OPERATION = {
     ("iam.amazonaws.com", "AttachUserPolicy"): "IAM managed policy attached",
     ("iam.amazonaws.com", "CreateAccessKey"): "IAM access key created",
     ("iam.amazonaws.com", "CreateLoginProfile"): "IAM console login profile created",
+    ("iam.amazonaws.com", "CreatePolicy"): "IAM managed policy created",
     ("iam.amazonaws.com", "CreatePolicyVersion"): "IAM policy version created",
+    ("iam.amazonaws.com", "CreateRole"): "IAM role created",
+    ("iam.amazonaws.com", "CreateUser"): "IAM user created",
     ("iam.amazonaws.com", "DeactivateMFADevice"): "IAM MFA device deactivated",
     ("iam.amazonaws.com", "DeleteGroupPolicy"): "IAM inline policy deleted",
     ("iam.amazonaws.com", "DeleteRolePolicy"): "IAM inline policy deleted",
@@ -42,22 +46,29 @@ _RISK_BY_OPERATION = {
     ("ec2.amazonaws.com", "RevokeSecurityGroupEgress"): "Security group egress rule removed",
     ("ec2.amazonaws.com", "RevokeSecurityGroupIngress"): "Security group ingress rule removed",
     ("cloudtrail.amazonaws.com", "DeleteTrail"): "CloudTrail trail deleted",
+    ("cloudtrail.amazonaws.com", "PutEventSelectors"): "CloudTrail event selection changed",
     ("cloudtrail.amazonaws.com", "StopLogging"): "CloudTrail logging stopped",
+    ("cloudtrail.amazonaws.com", "UpdateTrail"): "CloudTrail trail settings changed",
 }
 
 _REFERENCE_FIELDS = {
     "iam.amazonaws.com": ("groupName", "policyArn", "policyName", "roleName", "userName"),
     "ec2.amazonaws.com": ("groupId", "groupName"),
-    "cloudtrail.amazonaws.com": ("name",),
+    "cloudtrail.amazonaws.com": ("name", "trailName"),
 }
 
 # Severity rules. Anything not matched here is MEDIUM.
-_ALWAYS_HIGH = {"DeactivateMFADevice", "DeleteTrail", "StopLogging"}
+# Any change to the audit trail can blind the detector, so all of them rank HIGH.
+_ALWAYS_HIGH = {"DeactivateMFADevice", "DeleteTrail", "PutEventSelectors", "StopLogging", "UpdateTrail"}
 _ADMIN_POLICY_SUFFIXES = (":iam::aws:policy/AdministratorAccess", ":iam::aws:policy/IAMFullAccess")
-_POLICY_DOCUMENT_WRITES = {"CreatePolicyVersion", "PutGroupPolicy", "PutRolePolicy", "PutUserPolicy"}
+_POLICY_DOCUMENT_WRITES = {"CreatePolicy", "CreatePolicyVersion", "PutGroupPolicy", "PutRolePolicy", "PutUserPolicy"}
+# The request field that carries a role's trust policy, per operation.
+_TRUST_POLICY_FIELDS = {"CreateRole": "assumeRolePolicyDocument", "UpdateAssumeRolePolicy": "policyDocument"}
+_ADMIN_ACTIONS = {"*", "*:*", "iam:*"}
 # ModifySecurityGroupRules does not say whether a rule is inbound, so it is ranked as inbound.
 _INBOUND_CHANGES = {"AuthorizeSecurityGroupIngress", "ModifySecurityGroupRules"}
-_WORLD_CIDRS = {"0.0.0.0/0", "::/0"}
+# A prefix shorter than /7 is a large slice of the internet: 0.0.0.0/1 must not pass as private.
+_WORLD_PREFIX_LIMIT = 7
 _SENSITIVE_PORTS = (22, 1433, 1521, 3306, 3389, 5432, 6379, 27017)
 _WEB_PORTS = {80, 443}
 
@@ -132,11 +143,18 @@ def _permissions(request: dict[str, Any]) -> list[dict[str, Any]]:
     return [rule for rule in rules if rule]
 
 
+def _is_world(cidr: str) -> bool:
+    try:
+        return ipaddress.ip_network(cidr, strict=False).prefixlen < _WORLD_PREFIX_LIMIT
+    except ValueError:
+        return False
+
+
 def _exposure(rules: list[dict[str, Any]]) -> str:
     """Rank inbound rules by what they open to the whole internet."""
     severity = "LOW"
     for rule in rules:
-        if not _WORLD_CIDRS.intersection(rule.get("cidrs", [])):
+        if not any(map(_is_world, rule.get("cidrs", []))):
             continue
         protocol = rule.get("ipProtocol")
         if protocol == "-1":
@@ -151,18 +169,35 @@ def _exposure(rules: list[dict[str, Any]]) -> str:
     return severity
 
 
-def _grants_full_admin(document: Any) -> bool:
-    """True when a policy document allows every action on every resource."""
+def _allow_statements(document: Any) -> list[dict[str, Any]]:
     try:
         statements = _as_list(json.loads(document).get("Statement"))
     except (AttributeError, TypeError, ValueError):
-        return False
+        return []
+    return [statement for statement in map(_as_dict, statements) if statement.get("Effect") == "Allow"]
+
+
+def _grants_admin(document: Any) -> bool:
+    """True when a policy allows every action, all of IAM, or "everything except", on every resource."""
     return any(
-        statement.get("Effect") == "Allow"
-        and {"*", "*:*"}.intersection(str(action) for action in _as_list(statement.get("Action")))
-        and "*" in _as_list(statement.get("Resource"))
-        for statement in map(_as_dict, statements)
+        "*" in _as_list(statement.get("Resource"))
+        and (
+            "NotAction" in statement
+            or _ADMIN_ACTIONS.intersection(str(action).lower() for action in _as_list(statement.get("Action")))
+        )
+        for statement in _allow_statements(document)
     )
+
+
+def _trusts_anyone(document: Any) -> bool:
+    """True when a trust policy lets any AWS principal assume the role, with no condition."""
+    for statement in _allow_statements(document):
+        principal = statement.get("Principal")
+        if isinstance(principal, dict):
+            principal = principal.get("AWS")
+        if "*" in _as_list(principal) and not statement.get("Condition"):
+            return True
+    return False
 
 
 def _severity(operation: str, request: dict[str, Any], rules: list[dict[str, Any]]) -> str:
@@ -170,7 +205,9 @@ def _severity(operation: str, request: dict[str, Any], rules: list[dict[str, Any
         return "HIGH"
     if operation.startswith("Attach") and str(request.get("policyArn", "")).endswith(_ADMIN_POLICY_SUFFIXES):
         return "HIGH"
-    if operation in _POLICY_DOCUMENT_WRITES and _grants_full_admin(request.get("policyDocument")):
+    if operation in _POLICY_DOCUMENT_WRITES and _grants_admin(request.get("policyDocument")):
+        return "HIGH"
+    if operation in _TRUST_POLICY_FIELDS and _trusts_anyone(request.get(_TRUST_POLICY_FIELDS[operation])):
         return "HIGH"
     if operation in _INBOUND_CHANGES and rules:
         return _exposure(rules)
@@ -193,6 +230,17 @@ def _references(source: str, request: dict[str, Any], rules: list[dict[str, Any]
             {key: value[:20] if key == "cidrs" else value for key, value in rule.items()} for rule in rules[:20]
         ]
     return result
+
+
+def _created_ids(operation: str, response: dict[str, Any]) -> dict[str, str]:
+    """Names that only the response carries. Key IDs and secrets are left out."""
+    if operation == "CreateAccessKey":
+        key, value = "userName", _as_dict(response.get("accessKey")).get("userName")
+    elif operation == "CreateSecurityGroup":
+        key, value = "groupId", response.get("groupId")
+    else:
+        return {}
+    return {key: str(value)[:256]} if value else {}
 
 
 def _finding(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -219,7 +267,8 @@ def _finding(event: dict[str, Any]) -> dict[str, Any] | None:
         "principal": _principal(detail),
         "sourceIp": detail.get("sourceIPAddress"),
         "resources": _resource_ids(detail),
-        "references": _references(source, request, rules),
+        "references": _references(source, request, rules)
+        | _created_ids(operation, _as_dict(detail.get("responseElements"))),
     }
     return {key: value for key, value in finding.items() if value not in (None, "", [], {})}
 

@@ -16,7 +16,10 @@ locals {
     "AttachUserPolicy",
     "CreateAccessKey",
     "CreateLoginProfile",
+    "CreatePolicy",
     "CreatePolicyVersion",
+    "CreateRole",
+    "CreateUser",
     "DeactivateMFADevice",
     "DeleteGroupPolicy",
     "DeleteRolePolicy",
@@ -40,7 +43,7 @@ locals {
     "RevokeSecurityGroupEgress",
     "RevokeSecurityGroupIngress",
   ]
-  trail_api_calls     = ["DeleteTrail", "StopLogging"]
+  trail_api_calls     = ["DeleteTrail", "PutEventSelectors", "StopLogging", "UpdateTrail"]
   watched_api_calls   = concat(local.sensitive_api_calls, local.security_group_api_calls, local.trail_api_calls)
   watched_api_sources = ["iam.amazonaws.com", "ec2.amazonaws.com", "cloudtrail.amazonaws.com"]
 }
@@ -317,7 +320,7 @@ resource "aws_cloudwatch_log_metric_filter" "unauthorized_api_calls" {
 resource "aws_cloudwatch_log_metric_filter" "root_account_usage" {
   name           = "${var.project_name}-root-account-usage"
   log_group_name = aws_cloudwatch_log_group.trail.name
-  pattern        = "{ $.userIdentity.type = \"Root\" && $.eventType != \"AwsServiceEvent\" }"
+  pattern        = "{ $.userIdentity.type = \"Root\" && $.userIdentity.invokedBy NOT EXISTS && $.eventType != \"AwsServiceEvent\" }"
 
   metric_transformation {
     name      = "RootAccountUsage"
