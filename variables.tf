@@ -39,8 +39,8 @@ variable "cloudwatch_retention_days" {
   default     = 365
 
   validation {
-    condition     = var.cloudwatch_retention_days >= 1
-    error_message = "cloudwatch_retention_days must be a positive number."
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.cloudwatch_retention_days)
+    error_message = "cloudwatch_retention_days must be a retention period that CloudWatch Logs accepts, such as 30, 90 or 365."
   }
 }
 
@@ -50,7 +50,8 @@ variable "s3_expiration_days" {
   default     = 400
 
   validation {
-    condition     = var.s3_expiration_days >= 90
-    error_message = "s3_expiration_days must be at least 90 days for this example."
+    # S3 rejects an expiration that is not later than the 90-day Glacier transition.
+    condition     = var.s3_expiration_days > 90
+    error_message = "s3_expiration_days must be more than 90, the day logs move to Glacier."
   }
 }

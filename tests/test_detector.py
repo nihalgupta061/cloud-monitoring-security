@@ -173,3 +173,75 @@ def test_credentials_in_the_response_are_not_published(send):
     )
 
     assert "AKIAEXAMPLE" not in json.dumps(finding)
+
+
+def trust(principal, **extra):
+    statement = {"Effect": "Allow", "Principal": principal, "Action": "sts:AssumeRole", **extra}
+    return json.dumps({"Version": "2012-10-17", "Statement": [statement]})
+
+
+@pytest.mark.parametrize(
+    "name, field", [("CreateRole", "assumeRolePolicyDocument"), ("UpdateAssumeRolePolicy", "policyDocument")]
+)
+@pytest.mark.parametrize(
+    "document, expected",
+    [
+        (trust("*"), "HIGH"),
+        (trust({"AWS": ["*"]}), "HIGH"),
+        (trust({"AWS": "*"}, Condition={"StringEquals": {"aws:PrincipalOrgID": "o-example"}}), "MEDIUM"),
+        (trust({"Service": "lambda.amazonaws.com"}), "MEDIUM"),
+    ],
+)
+def test_a_role_anyone_can_assume_is_high(send, name, field, document, expected):
+    _, finding = send(IAM, name, {"roleName": "r", field: document})
+
+    assert finding["severity"] == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {"Effect": "Allow", "Action": "iam:*", "Resource": "*"},
+        {"Effect": "Allow", "NotAction": "s3:DeleteBucket", "Resource": "*"},
+    ],
+)
+def test_policies_that_amount_to_admin_are_high(send, statement):
+    document = json.dumps({"Statement": [statement]})
+
+    _, finding = send(IAM, "CreatePolicy", {"policyName": "p", "policyDocument": document})
+
+    assert finding["severity"] == "HIGH"
+
+
+@pytest.mark.parametrize(
+    "cidrs, expected",
+    [
+        ({"v4": ["0.0.0.0/1"]}, "HIGH"),
+        ({"v4": ["128.0.0.0/1"]}, "HIGH"),
+        ({"v6": ["2000::/3"]}, "HIGH"),
+        ({"v6": ["fc00::/7"]}, "LOW"),
+        ({"v4": ["203.0.113.25/32"]}, "LOW"),
+    ],
+)
+def test_very_wide_ranges_count_as_the_internet(send, cidrs, expected):
+    _, finding = send(EC2, "AuthorizeSecurityGroupIngress", ingress(port=22, **cidrs))
+
+    assert finding["severity"] == expected
+
+
+@pytest.mark.parametrize(
+    "source, name, expected",
+    [(IAM, "CreateUser", "MEDIUM"), (TRAIL, "PutEventSelectors", "HIGH"), (TRAIL, "UpdateTrail", "HIGH")],
+)
+def test_quiet_ways_in_and_out_are_published(send, source, name, expected):
+    _, finding = send(source, name)
+
+    assert finding["severity"] == expected
+
+
+def test_a_key_created_for_oneself_still_names_the_user_but_not_the_key(send):
+    response = {"accessKey": {"accessKeyId": "AKIAEXAMPLEEXAMPLE00", "userName": "alice"}}
+
+    _, finding = send(IAM, "CreateAccessKey", None, responseElements=response)
+
+    assert finding["references"] == {"userName": "alice"}
