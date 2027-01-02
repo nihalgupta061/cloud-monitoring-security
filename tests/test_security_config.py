@@ -175,25 +175,29 @@ def test_the_detector_can_only_write_its_logs_publish_findings_and_queue_failure
     assert principals(trust) == {("Service", ("lambda.amazonaws.com",))} and trust["actions"] == ["sts:AssumeRole"]
 
 
-def test_the_two_roles_have_only_the_policies_checked_here():
+def test_the_roles_have_only_the_policies_checked_here():
     roles, policies = RESOURCES["aws_iam_role"], RESOURCES["aws_iam_role_policy"]
 
     assert {kind for kind in RESOURCES if kind.startswith("aws_iam")} == {"aws_iam_role", "aws_iam_role_policy"}
-    assert {name: set(body) for name, body in roles.items()} == dict.fromkeys(("cloudtrail_to_logs", "security_detector"), {"name", "assume_role_policy"})
+    assert {name: set(body) - {"count"} for name, body in roles.items()} == dict.fromkeys(
+        ("cloudtrail_to_logs", "security_detector", "forwarder"), {"name", "assume_role_policy"}
+    )
     assert {name: body["assume_role_policy"] for name, body in roles.items()} == {
         "cloudtrail_to_logs": "${data.aws_iam_policy_document.cloudtrail_assume_role.json}",
         "security_detector": "${data.aws_iam_policy_document.lambda_assume_role.json}",
+        "forwarder": "${data.aws_iam_policy_document.forwarder_assume_role.json}",
     }
     assert {name: (body["role"], body["policy"]) for name, body in policies.items()} == {
         "cloudtrail_logs": ("${aws_iam_role.cloudtrail_to_logs.id}", "${data.aws_iam_policy_document.cloudtrail_logs.json}"),
         "security_detector": ("${aws_iam_role.security_detector.id}", "${data.aws_iam_policy_document.security_detector.json}"),
+        "forwarder": ("${aws_iam_role.forwarder[0].id}", "${data.aws_iam_policy_document.forwarder.json}"),
     }
     # A document that merges another one (source_ or override_policy_documents) could add permissions unseen.
     assert all(set(body) == {"statement"} for body in DATA["aws_iam_policy_document"].values())
 
 
 def test_no_role_policy_uses_a_wildcard_action_or_resource():
-    for document in ("cloudtrail_logs", "security_detector"):
+    for document in ("cloudtrail_logs", "security_detector", "forwarder"):
         for statement in statements(document):
             assert not [a for a in statement["actions"] if "*" in a], document
             assert "*" not in statement["resources"], document
@@ -256,6 +260,14 @@ def test_only_this_rule_can_put_messages_in_the_dead_letter_queue():
     assert statement["resources"] == ["${aws_sqs_queue.event_dlq.arn}"]
     assert conditions(statement) == {("ArnEquals", "aws:SourceArn"): ["${aws_cloudwatch_event_rule.sensitive_api_changes.arn}"]}
     assert one("aws_sqs_queue_policy", "event_dlq")["queue_url"] == "${aws_sqs_queue.event_dlq.id}"
+
+
+def test_the_forwarder_can_only_put_events_on_the_detector_regions_bus():
+    (trust,) = statements("forwarder_assume_role")
+
+    assert allowed("forwarder") == [(["events:PutEvents"], ["${local.detector_bus_arn}"])]
+    assert principals(trust) == {("Service", ("events.amazonaws.com",))} and trust["actions"] == ["sts:AssumeRole"]
+    assert conditions(trust) == {("StringEquals", "aws:SourceAccount"): ["${data.aws_caller_identity.current.account_id}"]}
 
 
 # --- alarms and alerts -----------------------------------------------------------------------------

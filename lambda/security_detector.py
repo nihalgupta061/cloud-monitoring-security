@@ -21,23 +21,31 @@ _RISK_BY_OPERATION = {
     ("iam.amazonaws.com", "AttachUserPolicy"): "IAM managed policy attached",
     ("iam.amazonaws.com", "CreateAccessKey"): "IAM access key created",
     ("iam.amazonaws.com", "CreateLoginProfile"): "IAM console login profile created",
+    ("iam.amazonaws.com", "CreateOpenIDConnectProvider"): "IAM identity provider created",
     ("iam.amazonaws.com", "CreatePolicy"): "IAM managed policy created",
     ("iam.amazonaws.com", "CreatePolicyVersion"): "IAM policy version created",
     ("iam.amazonaws.com", "CreateRole"): "IAM role created",
+    ("iam.amazonaws.com", "CreateSAMLProvider"): "IAM identity provider created",
     ("iam.amazonaws.com", "CreateUser"): "IAM user created",
     ("iam.amazonaws.com", "DeactivateMFADevice"): "IAM MFA device deactivated",
     ("iam.amazonaws.com", "DeleteGroupPolicy"): "IAM inline policy deleted",
+    ("iam.amazonaws.com", "DeleteRolePermissionsBoundary"): "IAM permissions boundary removed",
     ("iam.amazonaws.com", "DeleteRolePolicy"): "IAM inline policy deleted",
+    ("iam.amazonaws.com", "DeleteUserPermissionsBoundary"): "IAM permissions boundary removed",
     ("iam.amazonaws.com", "DeleteUserPolicy"): "IAM inline policy deleted",
     ("iam.amazonaws.com", "DetachGroupPolicy"): "IAM managed policy detached",
     ("iam.amazonaws.com", "DetachRolePolicy"): "IAM managed policy detached",
     ("iam.amazonaws.com", "DetachUserPolicy"): "IAM managed policy detached",
     ("iam.amazonaws.com", "PutGroupPolicy"): "IAM inline policy changed",
+    ("iam.amazonaws.com", "PutRolePermissionsBoundary"): "IAM permissions boundary changed",
     ("iam.amazonaws.com", "PutRolePolicy"): "IAM inline policy changed",
+    ("iam.amazonaws.com", "PutUserPermissionsBoundary"): "IAM permissions boundary changed",
     ("iam.amazonaws.com", "PutUserPolicy"): "IAM inline policy changed",
     ("iam.amazonaws.com", "SetDefaultPolicyVersion"): "IAM policy version activated",
+    ("iam.amazonaws.com", "UpdateAccessKey"): "IAM access key status changed",
     ("iam.amazonaws.com", "UpdateAssumeRolePolicy"): "IAM role trust policy changed",
     ("iam.amazonaws.com", "UpdateLoginProfile"): "IAM console login profile changed",
+    ("iam.amazonaws.com", "UpdateSAMLProvider"): "IAM identity provider changed",
     ("ec2.amazonaws.com", "AuthorizeSecurityGroupEgress"): "Security group egress rule added",
     ("ec2.amazonaws.com", "AuthorizeSecurityGroupIngress"): "Security group ingress rule added",
     ("ec2.amazonaws.com", "CreateSecurityGroup"): "Security group created",
@@ -52,14 +60,22 @@ _RISK_BY_OPERATION = {
 }
 
 _REFERENCE_FIELDS = {
-    "iam.amazonaws.com": ("groupName", "policyArn", "policyName", "roleName", "userName"),
+    "iam.amazonaws.com": ("groupName", "name", "policyArn", "policyName", "roleName", "status", "url", "userName"),
     "ec2.amazonaws.com": ("groupId", "groupName"),
     "cloudtrail.amazonaws.com": ("name", "trailName"),
 }
 
 # Severity rules. Anything not matched here is MEDIUM.
 # Any change to the audit trail can blind the detector, so all of them rank HIGH.
-_ALWAYS_HIGH = {"DeactivateMFADevice", "DeleteTrail", "PutEventSelectors", "StopLogging", "UpdateTrail"}
+_ALWAYS_HIGH = {
+    "DeactivateMFADevice",
+    "DeleteRolePermissionsBoundary",
+    "DeleteTrail",
+    "DeleteUserPermissionsBoundary",
+    "PutEventSelectors",
+    "StopLogging",
+    "UpdateTrail",
+}
 _ADMIN_POLICY_SUFFIXES = (":iam::aws:policy/AdministratorAccess", ":iam::aws:policy/IAMFullAccess")
 _POLICY_DOCUMENT_WRITES = {"CreatePolicy", "CreatePolicyVersion", "PutGroupPolicy", "PutRolePolicy", "PutUserPolicy"}
 # The request field that carries a role's trust policy, per operation.

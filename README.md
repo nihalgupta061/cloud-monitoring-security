@@ -14,7 +14,8 @@ flowchart LR
     CWL --> MF[Metric filters] --> AL[Alarms]
     CWL -.-> DB[Dashboard]
     AL -.-> DB
-    API -->|watched calls, via CloudTrail| EB[EventBridge rule]
+    API -->|watched calls, via CloudTrail| EB[EventBridge rule<br/>us-east-1]
+    OTHER[Security group changes<br/>in other regions] -->|forwarded| EB
     EB --> L[Lambda detector]
     L -->|HIGH / MEDIUM / LOW| SNS[SNS topic] --> Mail[Email]
     AL --> SNS
@@ -67,13 +68,13 @@ The samples are hand-written with example account IDs, not captured from AWS. To
 
 ## What it watches
 
-- **IAM:** users, roles and policies created; policies attached, detached, edited or deleted; trust policy changes; access keys and console passwords; MFA deactivation.
-- **EC2 security groups:** creation, deletion, and every inbound or outbound rule change.
+- **IAM:** users, roles and policies created; policies attached, detached, edited or deleted; permissions boundaries set or removed; trust policy changes; access keys (created or switched on and off) and console passwords; MFA deactivation; SAML and OpenID Connect providers.
+- **EC2 security groups:** creation, deletion, and every inbound or outbound rule change, in every enabled region.
 - **CloudTrail:** logging stopped, trail deleted or updated, event selectors changed.
 
 | Severity | When |
 | --- | --- |
-| HIGH | Any change to the trail; MFA deactivated; an inbound rule that opens all traffic, SSH, RDP or a database port (1433, 1521, 3306, 5432, 6379, 27017) to the internet; `AdministratorAccess` or `IAMFullAccess` attached; a policy allowing `*`, `iam:*` or `NotAction` on every resource; a role any AWS account can assume. |
+| HIGH | Any change to the trail; MFA deactivated; a permissions boundary removed; an inbound rule that opens all traffic, SSH, RDP or a database port (1433, 1521, 3306, 5432, 6379, 27017) to the internet; `AdministratorAccess` or `IAMFullAccess` attached; a policy allowing `*`, `iam:*` or `NotAction` on every resource; a role any AWS account can assume. |
 | MEDIUM | Everything else on the watched list. |
 | LOW | Inbound rules that open only ports 80 or 443 to the internet, or that name no public range. |
 
@@ -88,13 +89,15 @@ The samples are hand-written with example account IDs, not captured from AWS. To
 | Dead-letter queue plus alarms on it and on Lambda errors | A detector that fails silently is worse than none. |
 | S3 uses SSE-S3 and the SNS topic is not KMS-encrypted | [CloudWatch alarms cannot publish to a topic encrypted with the AWS-managed SNS key](https://repost.aws/knowledge-center/cloudwatch-configure-alarm-sns); a customer-managed key is the production upgrade and costs extra. |
 | Root alarm ignores `invokedBy` events | AWS services acting for the account are not someone signing in as root. |
-| Fixed to `us-east-1` | IAM is global and its events reach EventBridge only there. |
+| One detector, in `us-east-1` | IAM is global and its events reach EventBridge only there. Other regions [forward security group changes](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html) to it, so there is one Lambda and one topic. |
 
 The bucket also blocks public access, refuses plain HTTP, validates log files, moves logs to Glacier after 90 days and expires them after 400 (configurable).
 
 ## Deploy
 
-You need Terraform 1.6+, AWS CLI v2 and credentials that can create these resources.
+You need Terraform 1.7+, AWS CLI v2 and credentials that can create these resources.
+
+By default every enabled region gets a forwarding rule. To limit that, set `forward_regions`, for example `["ap-south-1"]`, or `[]` for `us-east-1` only. Run `terraform apply` again after enabling a new region.
 
 ```bash
 cp terraform.tfvars.example terraform.tfvars   # optionally set alert_email
@@ -113,11 +116,11 @@ aws ec2 authorize-security-group-ingress --region us-east-1 --group-id "$group_i
 aws ec2 delete-security-group --region us-east-1 --group-id "$group_id"
 ```
 
-Expected, not yet observed in this project: three emails (create MEDIUM, SSH rule HIGH, delete MEDIUM).
+Expected, not yet observed in this project: three emails (create MEDIUM, SSH rule HIGH, delete MEDIUM). Repeat with another `--region` and a VPC there to check forwarding.
 
 ## Cost and teardown
 
-CloudTrail, S3, CloudWatch, Lambda, SNS and SQS can all charge you, depending on account activity.
+CloudTrail, S3, CloudWatch, EventBridge (including forwarded events), Lambda, SNS and SQS can all charge you, depending on account activity.
 
 ```bash
 terraform destroy
@@ -128,7 +131,7 @@ The log bucket has `force_destroy = false`, so destroy stops while it holds logs
 ## Known limits
 
 - Detects and notifies only; it does not block or undo changes.
-- Security group changes outside `us-east-1` are logged by the trail but do not reach the detector.
+- Forwarding has no dead-letter queue in the source regions, so an event that cannot be forwarded is only in the trail.
 - EventBridge [needs a trail that is logging](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-event-cloudtrail.html): after someone stops the only trail, do not expect further alerts, so treat that HIGH alert as urgent.
 - Rules that reference another security group or a prefix list are not expanded and rank LOW. `ModifySecurityGroupRules` does not say whether a rule is inbound, so it is ranked as inbound.
 - One account only: no organization trail, cross-account log copy or tamper-proof retention.
@@ -139,6 +142,6 @@ The log bucket has `force_destroy = false`, so destroy stops while it holds logs
 python -m pytest -q
 ```
 
-They run the handler on sample events and check that `main.tf` still matches the detector and the security claims above. GitHub Actions also runs `terraform fmt -check` and `terraform validate`.
+They run the handler on sample events and check that `main.tf` still matches the detector and the security claims above. GitHub Actions also runs `terraform fmt -check`, `terraform validate` and `terraform test`, which plans the region forwarding against a mocked AWS provider.
 
 **Not deployed:** no AWS resources have been applied, so event delivery, IAM permissions, alarms and the dashboard are untested in AWS.
