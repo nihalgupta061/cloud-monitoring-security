@@ -1,9 +1,17 @@
 data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
+data "aws_regions" "enabled" {}
 
 locals {
   # IAM is a global service: its CloudTrail events reach EventBridge only in us-east-1.
   aws_region = "us-east-1"
+
+  # Security groups are regional. Every other watched region forwards its changes here.
+  forward_regions = setsubtract(
+    var.forward_regions == null ? data.aws_regions.enabled.names : var.forward_regions,
+    [local.aws_region]
+  )
+  detector_bus_arn = "arn:${data.aws_partition.current.partition}:events:${local.aws_region}:${data.aws_caller_identity.current.account_id}:event-bus/default"
 
   # S3 limits bucket_prefix to 37 characters. Terraform appends a unique suffix.
   bucket_prefix    = "${var.project_name}-"
@@ -534,6 +542,73 @@ resource "aws_cloudwatch_event_rule" "sensitive_api_changes" {
       eventName   = local.watched_api_calls
     }
   })
+}
+
+data "aws_iam_policy_document" "forwarder_assume_role" {
+  statement {
+    effect = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+
+    actions = ["sts:AssumeRole"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "forwarder" {
+  statement {
+    effect    = "Allow"
+    actions   = ["events:PutEvents"]
+    resources = [local.detector_bus_arn]
+  }
+}
+
+resource "aws_iam_role" "forwarder" {
+  count              = length(local.forward_regions) > 0 ? 1 : 0
+  name               = "${var.project_name}-event-forwarder"
+  assume_role_policy = data.aws_iam_policy_document.forwarder_assume_role.json
+}
+
+resource "aws_iam_role_policy" "forwarder" {
+  count  = length(local.forward_regions) > 0 ? 1 : 0
+  name   = "forward-to-detector-region"
+  role   = aws_iam_role.forwarder[0].id
+  policy = data.aws_iam_policy_document.forwarder.json
+}
+
+resource "aws_cloudwatch_event_rule" "forward_security_group_changes" {
+  for_each    = local.forward_regions
+  region      = each.key
+  name        = "${var.project_name}-forward-security-group-changes"
+  description = "Sends security group changes in this region to the detector in ${local.aws_region}."
+
+  event_pattern = jsonencode({
+    source        = ["aws.ec2"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventSource = ["ec2.amazonaws.com"]
+      eventName   = local.security_group_api_calls
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "forward_security_group_changes" {
+  for_each  = local.forward_regions
+  region    = each.key
+  rule      = aws_cloudwatch_event_rule.forward_security_group_changes[each.key].name
+  target_id = "detector-region"
+  arn       = local.detector_bus_arn
+  role_arn  = aws_iam_role.forwarder[0].arn
+
+  depends_on = [aws_iam_role_policy.forwarder]
 }
 
 resource "aws_sqs_queue" "event_dlq" {

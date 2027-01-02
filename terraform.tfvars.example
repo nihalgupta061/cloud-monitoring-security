@@ -1,4 +1,7 @@
-# The stack is fixed to us-east-1 (see README), so there is no region setting.
+# The detector is fixed to us-east-1 (see README).
+
+# Other regions whose security group changes are forwarded to it. Unset means every enabled region.
+# forward_regions = ["ap-south-1"]
 
 # Optional. Terraform creates no email subscription when this remains empty.
 # If set, confirm the subscription message sent by Amazon SNS.

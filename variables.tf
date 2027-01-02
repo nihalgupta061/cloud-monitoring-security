@@ -33,6 +33,12 @@ variable "alert_email" {
   nullable    = false
 }
 
+variable "forward_regions" {
+  description = "Regions, besides us-east-1, whose security group changes reach the detector. The default is every enabled region; [] watches us-east-1 only. IAM needs no entry."
+  type        = set(string)
+  default     = null
+}
+
 variable "cloudwatch_retention_days" {
   description = "Retention period for CloudTrail's CloudWatch Logs copy."
   type        = number
