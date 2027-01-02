@@ -245,3 +245,29 @@ def test_a_key_created_for_oneself_still_names_the_user_but_not_the_key(send):
     _, finding = send(IAM, "CreateAccessKey", None, responseElements=response)
 
     assert finding["references"] == {"userName": "alice"}
+
+
+@pytest.mark.parametrize(
+    "operation, severity",
+    [
+        ("DeleteRolePermissionsBoundary", "HIGH"),
+        ("DeleteUserPermissionsBoundary", "HIGH"),
+        ("PutRolePermissionsBoundary", "MEDIUM"),
+        ("PutUserPermissionsBoundary", "MEDIUM"),
+        ("UpdateAccessKey", "MEDIUM"),
+        ("CreateOpenIDConnectProvider", "MEDIUM"),
+        ("CreateSAMLProvider", "MEDIUM"),
+        ("UpdateSAMLProvider", "MEDIUM"),
+    ],
+)
+def test_guardrail_key_and_identity_provider_changes_are_reported(send, operation, severity):
+    subject, _ = send(IAM, operation, {"userName": "dev"})
+
+    assert subject == f"[{severity}] Security change: {operation}"
+
+
+def test_a_reactivated_access_key_is_reported_without_the_key_id(send):
+    _, finding = send(IAM, "UpdateAccessKey", {"userName": "dev", "status": "Active", "accessKeyId": "AKIAEXAMPLE"})
+
+    assert finding["references"] == {"userName": "dev", "status": "Active"}
+    assert "AKIAEXAMPLE" not in json.dumps(finding)
